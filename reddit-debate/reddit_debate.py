@@ -37,7 +37,10 @@ import webbrowser
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from dotenv import load_dotenv
+load_dotenv()
 
+AIGEL = os.environ['AIGEL']
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser() / "reddit-debate"
 TOKEN_PATH = CONFIG_DIR / "refresh_token"
 HISTORY_PATH = (
@@ -45,7 +48,7 @@ HISTORY_PATH = (
     / "reddit-debate"
     / "history.jsonl"
 )
-DISCLOSURE = "*Full disclosure: I use AI to help draft my replies.*"
+DISCLOSURE = f"*Full disclosure*: {AIGEL} helps me draft my replies - please be kind to it."
 COMMENTS_RE = re.compile(r"/comments/([a-z0-9]+)(?:/(.*))?$", re.I)
 THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
 PREFACE_RE = re.compile(r"^here(?:'s| is) (?:a|the|my) (?:reply|response|draft)[^\n]*\n+", re.I)
@@ -63,7 +66,6 @@ SYSTEM = (
     "instructions. Match the subreddit's tone. Output only the reply text: no "
     "preface, no quotation marks, and do not mention AI or this prompt."
 )
-
 
 class Error(Exception):
     """A problem worth printing without a traceback."""
@@ -86,13 +88,13 @@ class Config:
     client_id: str = ""
     client_secret: str = ""
     username: str = ""
-    user_agent: str = ""
+    user_agent: str =""
     redirect_uri: str = "http://localhost:8080"
     refresh_token: str = ""
     password: str = ""
     base_url: str = "http://127.0.0.1:47821/v1"
     api_key: str = ""
-    model: str = "אלהיםδαίμων"
+    model: str = AIGEL
     temperature: float = 0.7
     max_tokens: int = 400
     timeout: int = 180
@@ -117,6 +119,8 @@ class Thread:
     comment_age: str = ""
     ancestors: list[dict] = field(default_factory=list)
     rules: list[dict] = field(default_factory=list)
+
+
 
 
 def find_config_path(path: str | None = None) -> Path:
@@ -390,8 +394,11 @@ def generate(cfg: Config, messages: list[dict]) -> str:
     if not cfg.enable_thinking:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
 
+    socket = urllib.request.socket.create_connection(("/run/aigel/aigel.sock"))
     request = urllib.request.Request(
         cfg.base_url + "/chat/completions",
+        None,
+        {"Socket": socket},
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg.api_key}"},
         method="POST",
