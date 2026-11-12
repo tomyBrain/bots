@@ -5,7 +5,8 @@ README and, where useful, a systemd user unit.
 
 | bot | what it does |
 | --- | --- |
-| [move-mouse](move-mouse/) | Nudges the mouse pointer at random intervals so Teams web (or anything else watching for activity) keeps your status active |
+| [teams-keepalive](teams-keepalive/) | Sends fake mouse activity inside the Teams web tab so your status stays Available while you work |
+| [move-mouse](move-mouse/) | Nudges the real mouse pointer at random intervals, for when the browser is not running |
 
 ## Conventions
 
