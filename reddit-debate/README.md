@@ -1,48 +1,60 @@
 # reddit-debate
 
-Drafts a reply to a Reddit post or comment with a local LLM, shows it in your
-terminal, and posts it only after you approve it. Built for arguing with
-someone in a thread without handing the keyboard to a model.
+Drafts a reply to the Reddit comment you are looking at, using a local LLM.
+You review the draft in a small panel, copy it, and post it yourself.
+
+No Reddit API, no OAuth, no app registration, no bot account. Reddit closed
+self-service API access in 2025 and stopped accepting new access requests on
+October 31, 2026, so a userscript that reads the page you already have open is
+the only route that still works.
 
 ```
-$ uv run ./reddit_debate.py https://reddit.com/r/foo/comments/abc/x/def456/ \
-    --brief "push back on the study they cited"
-r/foo • u/alice • 2h ago
-> The study clearly shows ...
-Draft (142 words):
-...
-[a]pprove  [e]dit  [r]egenerate  [s]kip  [o]pen  [q]uit >
+hover a comment on reddit.com  →  F2
+┌─ reddit-debate ─────────────────────────────┐
+│ u/alice · r/foo                             │
+│ ┌─────────────────────────────────────────┐ │
+│ │ The study says X, but the sample was... │ │
+│ └─────────────────────────────────────────┘ │
+│ 142 words · 2.1s                 [Copy]     │
+└─────────────────────────────────────────────┘
 ```
 
 ## How it works
 
-1. Parse the URL, fetch the post and the target comment plus its parent chain.
-2. Pull subreddit rules that mention bots, AI, self-promotion, or spam.
-3. Build a prompt under the model's context budget and ask the LLM.
-4. Show the target and the draft. Approve, edit in `$EDITOR`, regenerate with
-   feedback, or skip.
-5. Post through the Reddit API as the bot account, then log the permalink.
-
-Deleting a reply, voting, posting on a schedule, and finding threads on its own
-are deliberately not included.
+1. A Violentmonkey userscript reads the post, the target comment, and up to six
+   parent comments from the page (new Reddit's `<shreddit-comment>` elements).
+2. It POSTs that payload to `reddit_debate.py serve` on `127.0.0.1`.
+3. The server builds a prompt, asks aigel, and returns the draft.
+4. The panel shows it. **Copy** puts it on your clipboard; you paste it into
+   Reddit. Nothing is submitted automatically.
+5. The draft is also printed in the server's terminal.
 
 ## Requirements
 
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/) (`praw` and `python-dotenv`
-  are installed from the script's inline metadata)
-- A dedicated Reddit account and a **script** app
-- aigel, with the VM up and `sudo -u puga` working. The default transport
-  reads `/etc/aigel/llama.key` and calls `/run/aigel/aigel.sock` as `puga`.
-  Any OpenAI-compatible HTTP endpoint also works with `llm.transport = "http"`.
+- Linux with aigel running (the VM and `/run/aigel/aigel.sock`)
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+- Zen Browser (or Firefox) with [Violentmonkey](https://addons.mozilla.org/firefox/addon/violentmonkey/)
+- New Reddit (`www.reddit.com`). Old Reddit's markup is not supported.
 
 ## Setup
 
-### 1. Reddit app
+### 1. aigel access
 
-Create a script app at <https://www.reddit.com/prefs/apps>:
+The key and socket are group-protected:
 
-- redirect URI: `http://localhost:8080`
-- note the client ID (under the app name) and the secret
+```
+/run/aigel/aigel.sock   srw-rw---- root:aigel-clients
+/etc/aigel/llama.key    -rw-r----- root:aigel-clients
+```
+
+Two ways to reach them:
+
+- **No prompts:** ask an admin to add your user to `aigel-clients`
+  (`usermod -aG aigel-clients "$USER"`, then log out and back in) and set
+  `transport = "unix"`.
+- **Without group changes:** keep `transport = "aigel"`. The server runs
+  `sudo -u puga` and may ask for your password in its terminal. Leave the
+  `serve` terminal visible.
 
 ### 2. Config
 
@@ -53,116 +65,124 @@ chmod 600 ~/.config/reddit-debate/config.toml
 $EDITOR ~/.config/reddit-debate/config.toml
 ```
 
-Fill in `client_id`, `client_secret`, and `username`. The aigel key is read by
-`puga` at call time, so it does not need to go into the config.
-
-### 3. Authorize the account
-
-```sh
-uv run ./reddit_debate.py auth
-```
-
-Open the printed URL, approve the app, and the refresh token is written to
-`~/.config/reddit-debate/refresh_token` (mode 600). This keeps 2FA on the bot
-account. If you prefer a password, set `reddit.password` instead.
-
-### 4. Start aigel
-
-The bot calls the VM through the unix socket as `puga`, so only the VM needs to
-be up:
-
-```sh
-aigel up
-sudo -u puga true        # prompts for your password if needed
-```
-
-The bot runs the equivalent of:
-
-```sh
-sudo -u puga bash -c '
-  key=$(cat /etc/aigel/llama.key) || exit 1
-  exec curl -sS -f --unix-socket /run/aigel/aigel.sock \
-    http://localhost/v1/chat/completions \
-    -H "Authorization: Bearer $key" \
-    -H "Content-Type: application/json" \
-    -d @-'
-```
-
-sudo prompts on the terminal, so this works interactively. For a passwordless
-setup (cron, systemd), add a `NOPASSWD` rule for `puga`.
-
-The old 47821 socat bridge is only needed with `llm.transport = "http"`.
-
-### 5. Check everything
+### 3. Check it
 
 ```sh
 uv run ./reddit_debate.py doctor
 ```
 
-It checks the config, calls `/v1/models` through the selected transport, and
-reads the Reddit identity.
+```
+config: /home/you/.config/reddit-debate/config.toml (found)
+userscript: /path/reddit-debate/userscript/reddit-debate.user.js (found)
+llm:    aigel /run/aigel/aigel.sock
+        models: /var/lib/aigel/current.gguf
+        chat: ok ('pong', 0.4s)
+token:  /home/you/.local/state/reddit-debate/token (created on first serve)
+server: http://127.0.0.1:8787
+```
+
+`doctor` does a real one-word completion, so a bad model name fails here
+instead of in the panel.
+
+### 4. Run the server
+
+```sh
+uv run ./reddit_debate.py serve
+```
+
+Leave it running. It prints the install URL and creates
+`~/.local/state/reddit-debate/token` (mode 600). The token is injected into the
+served userscript, so you never copy it by hand.
+
+### 5. Install the userscript
+
+Open <http://127.0.0.1:8787/reddit-debate.user.js> in Zen. Violentmonkey shows
+its install page; confirm. Re-open the same URL to update after pulling
+changes.
+
+The script runs on `https://www.reddit.com/*` only.
 
 ## Usage
 
+1. Open a thread on new Reddit.
+2. Hover the comment you want to answer (or select text inside it).
+3. Press **F2**.
+4. Read the draft. Edit it in the box if you like.
+5. **Copy**, then paste into Reddit's reply box and submit manually.
+6. **Regenerate** uses the feedback field plus the current draft.
+
+`Esc` closes the panel. F2 is ignored while you are typing in a text box.
+
+If there is no hovered comment and the URL is not a comment permalink, the
+script targets the post itself.
+
+## Config reference
+
+| key | default | meaning |
+| --- | --- | --- |
+| `llm.transport` | `aigel` | `aigel` (sudo), `unix` (direct), or `http` |
+| `llm.sudo_user` | `puga` | user for `transport = "aigel"` |
+| `llm.socket` | `/run/aigel/aigel.sock` | aigel unix socket |
+| `llm.key_file` | `/etc/aigel/llama.key` | key read by `puga` or by you |
+| `llm.base_url` | `http://localhost/v1` | API prefix inside the socket |
+| `llm.model` | `אלהיםδαίμων` | model name sent to aigel |
+| `llm.max_tokens` | `400` | reply length ceiling |
+| `llm.timeout` | `180` | seconds per request |
+| `llm.enable_thinking` | `false` | ask Qwen3-style models to skip reasoning |
+| `reply.max_words` | `180` | target length, shown in the panel |
+| `reply.max_chars` | `9000` | prompt budget (aigel is ~4096 tokens) |
+| `reply.disclose_ai` | `false` | append `*Full disclosure*: <model> helps me draft my replies - please be kind to it.` |
+| `server.host` | `127.0.0.1` | keep it on localhost |
+| `server.port` | `8787` | install URL and panel endpoint |
+
+Environment overrides: `AIGEL_TRANSPORT`, `AIGEL_SUDO_USER`, `AIGEL_SOCKET`,
+`AIGEL_KEY_FILE`, `AIGEL_BASE_URL`, `AIGEL_API_KEY`, `AIGEL_MODEL` (or
+`AIGEL`), `REDDIT_DEBATE_HOST`, `REDDIT_DEBATE_PORT`,
+`REDDIT_DEBATE_CONFIG`. A `.env` next to the script or in
+`~/.config/reddit-debate/` is loaded when `python-dotenv` is available.
+
+## Debugging
+
+Draft from a saved payload without the browser:
+
 ```sh
-uv run ./reddit_debate.py <url>                       # interactive draft + review
-uv run ./reddit_debate.py <url> -b "ask for a source" # give the model a direction
-uv run ./reddit_debate.py <url> --dry-run             # draft only, never post
-uv run ./reddit_debate.py <url> --dry-run --print-prompt -v
+uv run ./reddit_debate.py draft --file payload.json
 ```
 
-Run with no arguments to paste the URL at a prompt.
+The payload is what the userscript sends:
 
-| key | action |
-| --- | --- |
-| `a` | approve, confirm, and post |
-| `e` | edit the draft in `$VISUAL`/`$EDITOR` |
-| `r` | regenerate using your feedback |
-| `s` | skip this target |
-| `o` | open the thread in a browser |
-| `q` | quit |
+```json
+{
+  "url": "https://www.reddit.com/r/foo/comments/abc/title/def/",
+  "subreddit": "r/foo",
+  "post": {"id": "abc", "title": "...", "author": "op", "body": "..."},
+  "target": {"id": "def", "author": "alice", "body": "...", "score": 5, "age": "2h ago"},
+  "parents": [{"author": "bob", "body": "...", "age": "3h ago"}]
+}
+```
 
-Flags: `--force` bypasses the "already replied" history check, `--model`
-overrides the configured model, `--config` points at another config file.
+The server answers `POST /draft` with:
 
-History is appended to `~/.local/state/reddit-debate/history.jsonl`.
+```json
+{"draft": "...", "words": 142, "max_words": 180, "over_limit": false,
+ "model": "אלהיםδαίμων", "seconds": 2.1, "seen_before": false, "target": "def"}
+```
 
-## Config notes
-
-- `reply.max_words` limits the draft; `reply.max_chars` limits the prompt. The
-  default aigel model has a 4096-token window, so keep it conservative.
-- `reply.disclose_ai = true` appends
-  `*Full disclosure*: <model> helps me draft my replies - please be kind to it.`
-  to every reply. `<model>` is `AIGEL`/`AIGEL_MODEL` (default `אלהיםδαίμων`).
-  Some subreddits require disclosure; the bot's profile bio can carry it too.
-- `llm.transport = "aigel"` uses `sudo -u puga` plus the unix socket.
-  `transport = "http"` uses `base_url` and `api_key` like a normal
-  OpenAI-compatible endpoint.
-- `llm.enable_thinking = false` asks Qwen3-style models not to emit a reasoning
-  block. Set it to `true` only if your server rejects `chat_template_kwargs`.
-- Environment variables override the file: `REDDIT_CLIENT_ID`,
-  `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`, `REDDIT_USER_AGENT`,
-  `REDDIT_PASSWORD`, `REDDIT_REFRESH_TOKEN`, `AIGEL_TRANSPORT`,
-  `AIGEL_SUDO_USER`, `AIGEL_SOCKET`, `AIGEL_KEY_FILE`, `AIGEL_BASE_URL`,
-  `AIGEL_API_KEY`, `AIGEL_MODEL` (or `AIGEL`).
-- A `.env` next to the script or in `~/.config/reddit-debate/` is loaded when
-  `python-dotenv` is available. `.env*` is gitignored.
+`/health` returns the model and transport. `/` is a small status page.
 
 ## Caveats
 
-- The installed model is `qwen3-4b-q4_k_m`. It is fast enough for a draft but
-  not a great debater; upgrade with `aigel model fetch` / `aigel model use`
-  when you want better arguments.
-- The aigel transport runs `sudo -u puga`, so sudo may prompt for your
-  password. In a non-interactive context (cron, systemd), add a `NOPASSWD`
-  rule for `sudo -u puga` or run `sudo -v` first.
-- New or low-karma bot accounts are often auto-filtered by subreddit
-  automod. That is Reddit, not this script.
-- The tool refuses locked/archived threads, deleted comments, and replying to
-  your own comment. It prints matching bot/AI subreddit rules on the review
-  screen, but it does not enforce them for you.
-- One reply per run, human-approved. Do not point it at a queue and walk away;
-  that is how accounts get banned.
+- **New Reddit only.** Reddit changes its markup; if the panel says "nothing to
+  draft", the selectors need updating in the userscript.
+- **No posting.** That is deliberate. Reddit's API path is closed, and this
+  avoids automating a logged-in session.
+- **The userscript reads the DOM.** One page, one keystroke, no crawling. It is
+  not an officially supported integration; use it at human pace.
+- **aigel is a small local model.** It is fine for a first draft, not a great
+  debater. Check the subreddit's bot/AI rules before posting, and enable
+  `reply.disclose_ai` where disclosure is required.
+- The token is only as private as your local account; the server binds
+  `127.0.0.1` and rejects requests without it.
 
 ## Tests
 
@@ -170,6 +190,6 @@ History is appended to `~/.local/state/reddit-debate/history.jsonl`.
 python3 -m unittest discover -s tests -v
 ```
 
-The tests cover URL parsing, prompt trimming, thinking/quote cleanup, config
-precedence, history keys, and the aigel sudo/curl command. They do not touch
-Reddit; the HTTP test uses a local fake endpoint.
+They cover payload validation, prompt trimming, draft cleanup, config
+precedence, both aigel command shapes, and the server's token, size, and
+error handling. No Reddit or model calls are made.
