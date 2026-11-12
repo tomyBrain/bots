@@ -1,0 +1,30 @@
+# Copy to ~/.config/reddit-debate/config.toml and chmod 600.
+# Environment overrides: REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET, REDDIT_USERNAME,
+# REDDIT_USER_AGENT, REDDIT_PASSWORD, REDDIT_REFRESH_TOKEN, AIGEL_BASE_URL,
+# AIGEL_API_KEY, AIGEL_MODEL.
+
+[reddit]
+# Create a "script" app at https://www.reddit.com/prefs/apps with this redirect:
+redirect_uri = "http://localhost:8080"
+client_id = ""
+client_secret = ""
+username = ""                    # the bot account, e.g. my-reddit-bot
+# user_agent = "linux:reddit-debate:0.1 (by /u/my-reddit-bot)"
+
+# `auth` writes the refresh token to ~/.config/reddit-debate/refresh_token.
+# A password is only a fallback and does not work with 2FA accounts.
+# password = ""
+
+[llm]
+base_url = "http://127.0.0.1:47821/v1"
+api_key = ""                     # contents of /etc/aigel/llama.key
+model = "אלהיםδαίμων"
+temperature = 0.7
+max_tokens = 400
+timeout = 180
+enable_thinking = false          # set true only if the server rejects chat_template_kwargs
+
+[reply]
+max_words = 180
+max_chars = 9000                 # input budget; aigel exposes about 4096 tokens
+disclose_ai = false              # append "Full disclosure: I use AI..." to replies
