@@ -28,11 +28,12 @@ are deliberately not included.
 
 ## Requirements
 
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/) (`praw` is installed from
-  the script's inline metadata)
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/) (`praw` and `python-dotenv`
+  are installed from the script's inline metadata)
 - A dedicated Reddit account and a **script** app
-- An OpenAI-compatible LLM endpoint. The default is the aigel bridge at
-  `http://127.0.0.1:47821/v1`.
+- aigel, with the VM up and `sudo -u puga` working. The default transport
+  reads `/etc/aigel/llama.key` and calls `/run/aigel/aigel.sock` as `puga`.
+  Any OpenAI-compatible HTTP endpoint also works with `llm.transport = "http"`.
 
 ## Setup
 
@@ -52,12 +53,8 @@ chmod 600 ~/.config/reddit-debate/config.toml
 $EDITOR ~/.config/reddit-debate/config.toml
 ```
 
-Fill in `client_id`, `client_secret`, `username`, and the aigel key. The key is
-in `/etc/aigel/llama.key`:
-
-```sh
-sudo cat /etc/aigel/llama.key
-```
+Fill in `client_id`, `client_secret`, and `username`. The aigel key is read by
+`puga` at call time, so it does not need to go into the config.
 
 ### 3. Authorize the account
 
@@ -71,20 +68,30 @@ account. If you prefer a password, set `reddit.password` instead.
 
 ### 4. Start aigel
 
-The bot needs the HTTP bridge, not just the VM:
+The bot calls the VM through the unix socket as `puga`, so only the VM needs to
+be up:
 
 ```sh
 aigel up
-aigel chat --no-up        # leaves the socat bridge on 127.0.0.1:47821
+sudo -u puga true        # prompts for your password if needed
 ```
 
-`aigel chat --no-up` holds an aichat session; keep it open, or run the same
-forwarder yourself from a shell in `aigel-clients`:
+The bot runs the equivalent of:
 
 ```sh
-socat TCP-LISTEN:47821,bind=127.0.0.1,reuseaddr,fork \
-  UNIX-CONNECT:/run/aigel/aigel.sock
+sudo -u puga bash -c '
+  key=$(cat /etc/aigel/llama.key) || exit 1
+  exec curl -sS -f --unix-socket /run/aigel/aigel.sock \
+    http://localhost/v1/chat/completions \
+    -H "Authorization: Bearer $key" \
+    -H "Content-Type: application/json" \
+    -d @-'
 ```
+
+sudo prompts on the terminal, so this works interactively. For a passwordless
+setup (cron, systemd), add a `NOPASSWD` rule for `puga`.
+
+The old 47821 socat bridge is only needed with `llm.transport = "http"`.
 
 ### 5. Check everything
 
@@ -92,7 +99,8 @@ socat TCP-LISTEN:47821,bind=127.0.0.1,reuseaddr,fork \
 uv run ./reddit_debate.py doctor
 ```
 
-It checks the config, calls `/v1/models`, and reads the Reddit identity.
+It checks the config, calls `/v1/models` through the selected transport, and
+reads the Reddit identity.
 
 ## Usage
 
@@ -124,20 +132,30 @@ History is appended to `~/.local/state/reddit-debate/history.jsonl`.
 - `reply.max_words` limits the draft; `reply.max_chars` limits the prompt. The
   default aigel model has a 4096-token window, so keep it conservative.
 - `reply.disclose_ai = true` appends
-  `*Full disclosure: I use AI to help draft my replies.*` to every reply.
+  `*Full disclosure*: <model> helps me draft my replies - please be kind to it.`
+  to every reply. `<model>` is `AIGEL`/`AIGEL_MODEL` (default `אלהיםδαίμων`).
   Some subreddits require disclosure; the bot's profile bio can carry it too.
+- `llm.transport = "aigel"` uses `sudo -u puga` plus the unix socket.
+  `transport = "http"` uses `base_url` and `api_key` like a normal
+  OpenAI-compatible endpoint.
 - `llm.enable_thinking = false` asks Qwen3-style models not to emit a reasoning
   block. Set it to `true` only if your server rejects `chat_template_kwargs`.
 - Environment variables override the file: `REDDIT_CLIENT_ID`,
   `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`, `REDDIT_USER_AGENT`,
-  `REDDIT_PASSWORD`, `REDDIT_REFRESH_TOKEN`, `AIGEL_BASE_URL`,
-  `AIGEL_API_KEY`, `AIGEL_MODEL`.
+  `REDDIT_PASSWORD`, `REDDIT_REFRESH_TOKEN`, `AIGEL_TRANSPORT`,
+  `AIGEL_SUDO_USER`, `AIGEL_SOCKET`, `AIGEL_KEY_FILE`, `AIGEL_BASE_URL`,
+  `AIGEL_API_KEY`, `AIGEL_MODEL` (or `AIGEL`).
+- A `.env` next to the script or in `~/.config/reddit-debate/` is loaded when
+  `python-dotenv` is available. `.env*` is gitignored.
 
 ## Caveats
 
 - The installed model is `qwen3-4b-q4_k_m`. It is fast enough for a draft but
   not a great debater; upgrade with `aigel model fetch` / `aigel model use`
   when you want better arguments.
+- The aigel transport runs `sudo -u puga`, so sudo may prompt for your
+  password. In a non-interactive context (cron, systemd), add a `NOPASSWD`
+  rule for `sudo -u puga` or run `sudo -v` first.
 - New or low-karma bot accounts are often auto-filtered by subreddit
   automod. That is Reddit, not this script.
 - The tool refuses locked/archived threads, deleted comments, and replying to
@@ -153,4 +171,5 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests cover URL parsing, prompt trimming, thinking/quote cleanup, config
-precedence, and history keys. They do not touch Reddit or the LLM.
+precedence, history keys, and the aigel sudo/curl command. They do not touch
+Reddit; the HTTP test uses a local fake endpoint.

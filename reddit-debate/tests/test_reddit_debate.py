@@ -110,8 +110,8 @@ class DisclosureTests(unittest.TestCase):
         self.assertEqual(rd.apply_disclosure("hi", rd.Config()), "hi")
 
     def test_on_appends_line(self):
-        text = rd.apply_disclosure("hi", rd.Config(disclose_ai=True))
-        self.assertTrue(text.endswith(rd.DISCLOSURE))
+        text = rd.apply_disclosure("hi", rd.Config(disclose_ai=True, model="test-model"))
+        self.assertTrue(text.endswith(rd.DISCLOSURE.format(model="test-model")))
 
 
 class ConfigTests(unittest.TestCase):
@@ -134,8 +134,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.model, "env-model")
 
     def test_defaults(self):
-        cfg = rd.load_config(Path("/nonexistent/reddit-debate.toml"))
-        self.assertEqual(cfg.base_url, "http://127.0.0.1:47821/v1")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            cfg = rd.load_config(Path("/nonexistent/reddit-debate.toml"))
+        self.assertEqual(cfg.transport, "aigel")
+        self.assertEqual(cfg.base_url, "http://localhost/v1")
+        self.assertEqual(cfg.sudo_user, "puga")
         self.assertFalse(cfg.disclose_ai)
         self.assertEqual(cfg.max_words, 180)
 
@@ -165,6 +168,7 @@ class LlmTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeLLM)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.cfg = rd.Config(
+            transport="http",
             base_url=f"http://127.0.0.1:{self.server.server_port}/v1",
             api_key="test-key",
             model="test-model",
@@ -180,6 +184,44 @@ class LlmTests(unittest.TestCase):
     def test_generate_cleans_reply(self):
         reply = rd.generate(self.cfg, [{"role": "user", "content": "hi"}])
         self.assertEqual(reply, "Real reply.")
+
+
+class AigelTests(unittest.TestCase):
+    @staticmethod
+    def proc(stdout=b'{"data": []}', returncode=0, stderr=b""):
+        return mock.Mock(returncode=returncode, stdout=stdout, stderr=stderr)
+
+    def test_get_uses_sudo_and_socket(self):
+        with mock.patch.object(rd.subprocess, "run", return_value=self.proc()) as run:
+            self.assertEqual(rd.aigel_json(rd.Config(), "/models", None, 5), {"data": []})
+        command = run.call_args.args[0]
+        script = command[5]
+        self.assertEqual(command[:5], ["sudo", "-u", "puga", "bash", "-c"])
+        self.assertIn("--unix-socket /run/aigel/aigel.sock", script)
+        self.assertIn("http://localhost/v1/models", script)
+        self.assertIn("/etc/aigel/llama.key", script)
+        self.assertIn("curl -sS -f", script)
+        self.assertNotIn("-d @-", script)
+        self.assertIsNone(run.call_args.kwargs["input"])
+
+    def test_post_pipes_payload(self):
+        payload = {"model": "m", "messages": []}
+        with mock.patch.object(rd.subprocess, "run", return_value=self.proc(b'{"ok": true}')) as run:
+            self.assertEqual(
+                rd.aigel_json(rd.Config(), "/chat/completions", payload, 5), {"ok": True}
+            )
+        script = run.call_args.args[0][5]
+        self.assertIn("-d @-", script)
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), payload)
+
+    def test_sudo_password_error(self):
+        with mock.patch.object(
+            rd.subprocess,
+            "run",
+            return_value=self.proc(stderr=b"sudo: a password is required", returncode=1),
+        ):
+            with self.assertRaises(rd.LLMError):
+                rd.aigel_json(rd.Config(), "/models", None, 5)
 
 
 class HistoryTests(unittest.TestCase):

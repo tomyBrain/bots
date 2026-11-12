@@ -1,7 +1,8 @@
 # Copy to ~/.config/reddit-debate/config.toml and chmod 600.
 # Environment overrides: REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET, REDDIT_USERNAME,
-# REDDIT_USER_AGENT, REDDIT_PASSWORD, REDDIT_REFRESH_TOKEN, AIGEL_BASE_URL,
-# AIGEL_API_KEY, AIGEL_MODEL.
+# REDDIT_USER_AGENT, REDDIT_PASSWORD, REDDIT_REFRESH_TOKEN, AIGEL_TRANSPORT,
+# AIGEL_SUDO_USER, AIGEL_SOCKET, AIGEL_KEY_FILE, AIGEL_BASE_URL, AIGEL_API_KEY,
+# AIGEL_MODEL (or AIGEL). A .env next to the script is loaded too.
 
 [reddit]
 # Create a "script" app at https://www.reddit.com/prefs/apps with this redirect:
@@ -16,8 +17,15 @@ username = ""                    # the bot account, e.g. my-reddit-bot
 # password = ""
 
 [llm]
-base_url = "http://127.0.0.1:47821/v1"
-api_key = ""                     # contents of /etc/aigel/llama.key
+# "aigel" runs this as puga over the unix socket:
+#   sudo -u puga bash -c 'key=$(cat /etc/aigel/llama.key); curl --unix-socket ...'
+# "http" talks to an OpenAI-compatible URL (for example the 47821 socat bridge).
+transport = "aigel"
+sudo_user = "puga"
+socket = "/run/aigel/aigel.sock"
+key_file = "/etc/aigel/llama.key"
+base_url = "http://localhost/v1"
+api_key = ""                     # only used by transport = "http"
 model = "אלהיםδαίμων"
 temperature = 0.7
 max_tokens = 400

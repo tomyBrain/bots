@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["praw>=7.7"]
+# dependencies = ["praw>=7.7", "python-dotenv>=1.0"]
 # ///
 """Draft a Reddit reply with a local LLM, review it, then post it.
 
@@ -37,10 +37,7 @@ import webbrowser
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from dotenv import load_dotenv
-load_dotenv()
 
-AIGEL = os.environ['AIGEL']
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser() / "reddit-debate"
 TOKEN_PATH = CONFIG_DIR / "refresh_token"
 HISTORY_PATH = (
@@ -48,7 +45,17 @@ HISTORY_PATH = (
     / "reddit-debate"
     / "history.jsonl"
 )
-DISCLOSURE = f"*Full disclosure*: {AIGEL} helps me draft my replies - please be kind to it."
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+    load_dotenv(CONFIG_DIR / ".env")
+except ImportError:
+    pass
+
+AIGEL = os.environ.get("AIGEL_MODEL") or os.environ.get("AIGEL") or "אלהיםδαίμων"
+DISCLOSURE = "*Full disclosure*: {model} helps me draft my replies - please be kind to it."
 COMMENTS_RE = re.compile(r"/comments/([a-z0-9]+)(?:/(.*))?$", re.I)
 THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
 PREFACE_RE = re.compile(r"^here(?:'s| is) (?:a|the|my) (?:reply|response|draft)[^\n]*\n+", re.I)
@@ -88,11 +95,15 @@ class Config:
     client_id: str = ""
     client_secret: str = ""
     username: str = ""
-    user_agent: str =""
+    user_agent: str = ""
     redirect_uri: str = "http://localhost:8080"
     refresh_token: str = ""
     password: str = ""
-    base_url: str = "http://127.0.0.1:47821/v1"
+    transport: str = "aigel"
+    sudo_user: str = "puga"
+    socket: str = "/run/aigel/aigel.sock"
+    key_file: str = "/etc/aigel/llama.key"
+    base_url: str = "http://localhost/v1"
     api_key: str = ""
     model: str = AIGEL
     temperature: float = 0.7
@@ -121,8 +132,6 @@ class Thread:
     rules: list[dict] = field(default_factory=list)
 
 
-
-
 def find_config_path(path: str | None = None) -> Path:
     chosen = path or os.environ.get("REDDIT_DEBATE_CONFIG") or CONFIG_DIR / "config.toml"
     return Path(chosen).expanduser()
@@ -144,9 +153,18 @@ def load_config(path: str | None = None, model: str | None = None) -> Config:
         redirect_uri=reddit.get("redirect_uri", "http://localhost:8080"),
         password=os.environ.get("REDDIT_PASSWORD", reddit.get("password", "")),
         refresh_token=os.environ.get("REDDIT_REFRESH_TOKEN", reddit.get("refresh_token", "")),
-        base_url=os.environ.get("AIGEL_BASE_URL", llm.get("base_url", "http://127.0.0.1:47821/v1")),
+        transport=os.environ.get("AIGEL_TRANSPORT", llm.get("transport", "aigel")),
+        sudo_user=os.environ.get("AIGEL_SUDO_USER", llm.get("sudo_user", "puga")),
+        socket=os.environ.get("AIGEL_SOCKET", llm.get("socket", "/run/aigel/aigel.sock")),
+        key_file=os.environ.get("AIGEL_KEY_FILE", llm.get("key_file", "/etc/aigel/llama.key")),
+        base_url=os.environ.get("AIGEL_BASE_URL", llm.get("base_url", "http://localhost/v1")),
         api_key=os.environ.get("AIGEL_API_KEY", llm.get("api_key", "")),
-        model=os.environ.get("AIGEL_MODEL", llm.get("model", "אלהיםδαίμων")),
+        model=(
+            os.environ.get("AIGEL_MODEL")
+            or os.environ.get("AIGEL")
+            or llm.get("model")
+            or AIGEL
+        ),
         temperature=float(llm.get("temperature", 0.7)),
         max_tokens=int(llm.get("max_tokens", 400)),
         timeout=int(llm.get("timeout", 180)),
@@ -172,11 +190,18 @@ def require_reddit(cfg: Config) -> None:
     if not cfg.refresh_token and not cfg.password:
         missing.append("refresh_token (run `auth`) or password")
     if missing:
-        raise ConfigError(f"missing Reddit settings: {', '.join(missing)} (see {find_config_path()})")
+        detail = ", ".join(missing)
+        raise ConfigError(f"missing Reddit settings: {detail} (see {find_config_path()})")
 
 
 def require_llm(cfg: Config) -> None:
-    missing = [name for name in ("base_url", "api_key", "model") if not getattr(cfg, name)]
+    if cfg.transport not in ("aigel", "http"):
+        raise ConfigError(f"unknown llm.transport {cfg.transport!r}; use 'aigel' or 'http'")
+    if cfg.transport == "aigel":
+        required = ("base_url", "model", "sudo_user", "socket", "key_file")
+    else:
+        required = ("base_url", "model", "api_key")
+    missing = [name for name in required if not getattr(cfg, name)]
     if missing:
         raise ConfigError(f"missing LLM settings: {', '.join(missing)} (see {find_config_path()})")
 
@@ -357,64 +382,98 @@ def clean_reply(text: str) -> str:
 
 
 def apply_disclosure(text: str, cfg: Config) -> str:
-    return f"{text}\n\n{DISCLOSURE}" if cfg.disclose_ai else text
+    if not cfg.disclose_ai:
+        return text
+    return f"{text}\n\n{DISCLOSURE.format(model=cfg.model)}"
 
 
-def list_models(cfg: Config, timeout: int = 10) -> list[str]:
+def llm_json(cfg: Config, path: str, payload: dict | None = None, timeout: int = 30) -> dict:
     require_llm(cfg)
+    if cfg.transport == "aigel":
+        return aigel_json(cfg, path, payload, timeout)
+    return http_json(cfg, path, payload, timeout)
+
+
+def aigel_json(cfg: Config, path: str, payload: dict | None, timeout: int) -> dict:
+    """Run the same call as:
+
+    sudo -u puga bash -c 'key=$(cat /etc/aigel/llama.key); curl ... -d @-'
+    """
+    url = shlex.quote(cfg.base_url.rstrip("/") + path)
+    script = (
+        f"key=$(cat {shlex.quote(cfg.key_file)}) || exit 1\n"
+        f"exec curl -sS -f --unix-socket {shlex.quote(cfg.socket)} {url} "
+        '-H "Authorization: Bearer $key" -H "Content-Type: application/json"'
+    )
+    if payload is not None:
+        script += " -d @-"
+    command = ["sudo", "-u", cfg.sudo_user, "bash", "-c", script]
+    data = json.dumps(payload).encode() if payload is not None else None
+    try:
+        proc = subprocess.run(command, input=data, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise LLMError(f"aigel did not answer within {timeout}s") from exc
+    except OSError as exc:
+        raise LLMError(f"could not run sudo: {exc}") from exc
+
+    if proc.returncode:
+        detail = (proc.stderr or proc.stdout).decode("utf-8", "replace").strip()
+        if "a password is required" in detail or "a terminal is required" in detail:
+            raise LLMError(
+                "sudo needs a password; run this in a terminal, or allow "
+                f"`sudo -u {cfg.sudo_user}` without one"
+            )
+        lines = [line for line in detail.splitlines() if line.strip()]
+        raise LLMError(f"aigel call failed: {lines[-1] if lines else f'exit {proc.returncode}'}")
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        detail = proc.stdout.decode("utf-8", "replace").strip()[:300]
+        raise LLMError(f"aigel returned non-JSON: {detail}") from exc
+
+
+def http_json(cfg: Config, path: str, payload: dict | None, timeout: int) -> dict:
+    url = cfg.base_url.rstrip("/") + path
+    headers = {"Authorization": f"Bearer {cfg.api_key}"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
     request = urllib.request.Request(
-        cfg.base_url + "/models", headers={"Authorization": f"Bearer {cfg.api_key}"}
+        url, data=data, headers=headers, method="POST" if payload is not None else "GET"
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.load(response)
+            return json.load(response)
     except ValueError as exc:
-        raise LLMError(f"{cfg.base_url}/models did not return JSON; is this the right port?") from exc
+        raise LLMError(f"{url} did not return JSON") from exc
     except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300].strip()
         if exc.code == 401:
-            raise LLMError(
-                "the LLM endpoint rejected the API key (401); "
-                "put /etc/aigel/llama.key in llm.api_key"
-            ) from exc
-        raise LLMError(f"LLM endpoint returned HTTP {exc.code}") from exc
+            raise LLMError(f"{url} rejected the API key (401)") from exc
+        raise LLMError(f"{url} returned HTTP {exc.code}: {detail}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         reason = getattr(exc, "reason", exc)
         raise LLMError(f"cannot reach {cfg.base_url} ({reason})") from exc
+
+
+def list_models(cfg: Config, timeout: int = 10) -> list[str]:
+    data = llm_json(cfg, "/models", timeout=timeout)
     return [model.get("id", "") for model in data.get("data", [])]
 
 
 def generate(cfg: Config, messages: list[dict]) -> str:
-    require_llm(cfg)
     payload = {
         "model": cfg.model,
         "messages": messages,
         "temperature": cfg.temperature,
         "max_tokens": cfg.max_tokens,
+        "stream": False,
     }
     if not cfg.enable_thinking:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
 
-    socket = urllib.request.socket.create_connection(("/run/aigel/aigel.sock"))
-    request = urllib.request.Request(
-        cfg.base_url + "/chat/completions",
-        None,
-        {"Socket": socket},
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg.api_key}"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=cfg.timeout) as response:
-            data = json.load(response)
-    except ValueError as exc:
-        raise LLMError(f"{cfg.base_url}/chat/completions did not return JSON") from exc
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300].strip()
-        raise LLMError(f"chat request failed with HTTP {exc.code}: {detail}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise LLMError(f"no answer from {cfg.base_url}; is the aigel bridge up? ({reason})") from exc
-
+    data = llm_json(cfg, "/chat/completions", payload, cfg.timeout)
     try:
         message = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
@@ -544,7 +603,9 @@ def friendly_reddit_error(exc: Exception) -> str:
 def post_reply(cfg: Config, thread: Thread, body: str):
     reddit = reddit_client(cfg)
     thing = (
-        reddit.comment(thread.comment_id) if thread.comment_id else reddit.submission(id=thread.post_id)
+        reddit.comment(thread.comment_id)
+        if thread.comment_id
+        else reddit.submission(id=thread.post_id)
     )
     try:
         return thing.reply(body)
@@ -558,7 +619,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-b", "--brief", default="", help="what the reply should argue")
     parser.add_argument("--dry-run", action="store_true", help="print the draft without posting")
     parser.add_argument("--print-prompt", action="store_true", help="print the exact LLM messages")
-    parser.add_argument("--force", action="store_true", help="reply even if history says you already did")
+    parser.add_argument(
+        "--force", action="store_true", help="reply even if history says you already did"
+    )
     parser.add_argument("--model", help="override llm.model")
     parser.add_argument("--config", help="config file path")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -568,14 +631,6 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_reply(args: argparse.Namespace) -> int:
     cfg = load_config(args.config, args.model)
     require_llm(cfg)
-    try:
-        models = list_models(cfg, timeout=5)
-    except LLMError as exc:
-        raise LLMError(
-            f"{exc}. Start the bridge with `aigel chat --no-up` (or your socat on 127.0.0.1:47821)."
-        ) from exc
-    if args.verbose:
-        print(f"endpoint models: {', '.join(models) or '(none listed)'}")
 
     url = (args.url or input("Reddit URL: ")).strip()
     if not args.brief and sys.stdin.isatty():
@@ -586,7 +641,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
     if not args.dry_run:
         previous = find_posted(history_key(thread))
         if previous and not args.force:
-            print(f"already replied to this target: {previous['permalink']}\nuse --force to reply again")
+            print(f"already replied: {previous['permalink']}\nuse --force to reply again")
             return 1
     messages = build_messages(thread, cfg, args.brief)
 
@@ -734,7 +789,8 @@ def cmd_doctor(argv: list[str]) -> int:
 
     try:
         models = list_models(cfg)
-        print(f"llm:    {cfg.base_url} ok")
+        where = cfg.socket if cfg.transport == "aigel" else cfg.base_url
+        print(f"llm:    {cfg.transport} {where} ok")
         print(f"        model {cfg.model!r}; endpoint has {', '.join(models) or '(none listed)'}")
     except Error as exc:
         ok = False
