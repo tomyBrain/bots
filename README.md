@@ -9,8 +9,8 @@ README and, where useful, a systemd user unit.
 | [move-mouse](move-mouse/) | Nudges the real mouse pointer at random intervals, for when the browser is not running |
 | [reddit-debate](reddit-debate/) | Drafts a reply to the Reddit comment you are looking at with a local LLM, in a browser panel you copy from |
 
-The aiGel intro page has its own site: <https://aigel.rhom.is-a.bot>
-([repo](https://github.com/ThomasRoquetti/aigel)).
+The aiGel intro page has its own site: <https://tomybrain.github.io/>
+([repo](https://github.com/tomyBrain/tomyBrain.github.io)).
 
 ## Conventions
 
