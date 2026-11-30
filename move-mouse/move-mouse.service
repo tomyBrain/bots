@@ -1,0 +1,14 @@
+[Unit]
+Description=Mouse jiggler (keeps presence active in Teams web and friends)
+Documentation=https://gitea.local/rhom/bots
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/bots/move-mouse/move_mouse.py
+Restart=on-failure
+RestartSec=10
+# --target 1200,300 / --with-key can be added above if needed.
+
+[Install]
+WantedBy=default.target

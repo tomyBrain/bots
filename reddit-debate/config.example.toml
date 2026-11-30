@@ -1,0 +1,28 @@
+# Copy to ~/.config/reddit-debate/config.toml.
+# No Reddit credentials are needed: a userscript reads the thread you are
+# looking at and sends it to the local server.
+
+[llm]
+# "aigel":  sudo -u puga (asks for a password unless sudo is passwordless)
+# "unix":   direct key + socket; needs membership in the aigel-clients group
+# "http":   any OpenAI-compatible base_url + api_key
+transport = "aigel"
+sudo_user = "puga"
+socket = "/run/aigel/aigel.sock"
+key_file = "/etc/aigel/llama.key"
+base_url = "http://localhost/v1"
+api_key = ""                     # only used by transport = "http"
+model = "אלהיםδαίμων"
+temperature = 0.7
+max_tokens = 400
+timeout = 180
+enable_thinking = false          # set true only if the server rejects chat_template_kwargs
+
+[reply]
+max_words = 180
+max_chars = 9000                 # input budget; aigel exposes about 4096 tokens
+disclose_ai = false              # append the AI disclosure line to drafts
+
+[server]
+host = "127.0.0.1"
+port = 8787
