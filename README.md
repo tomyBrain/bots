@@ -9,6 +9,13 @@ README and, where useful, a systemd user unit.
 | [move-mouse](move-mouse/) | Nudges the real mouse pointer at random intervals, for when the browser is not running |
 | [reddit-debate](reddit-debate/) | Drafts a reply to the Reddit comment you are looking at with a local LLM, in a browser panel you copy from |
 
+## aiGel page
+
+[index.html](index.html) is a one-page intro to aiGel, the virtual guardian
+angel the bots talk to, with an animated angels scene in the portfolio style.
+Open it directly in a browser, or serve it: `python3 -m http.server 8000`
+and visit <http://localhost:8000>.
+
 ## Conventions
 
 - one directory per bot, named after the bot
